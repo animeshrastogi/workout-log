@@ -122,6 +122,10 @@ textarea {
   margin-bottom: 16px;
 }
 
+.group-label {
+  margin: 0 0 4px;
+}
+
 .list {
   margin-bottom: 24px;
 }

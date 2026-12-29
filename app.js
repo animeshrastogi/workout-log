@@ -220,13 +220,14 @@ function unmarkComplete(date, exId) {
   else delete state.completed[date];
 }
 
-// Marks an exercise as complete for today, or not. The last one is at the end.
-function setComplete(exId, complete) {
+// Marks an exercise as complete on one day, or not. The last one is at the end.
+function setComplete(date, exId, complete, values = {}) {
   const saved = commit(() => {
-    unmarkComplete(today, exId);
+    unmarkComplete(date, exId);
     if (complete) {
-      state.completed[today] = [...(state.completed[today] || []), exId];
+      state.completed[date] = [...(state.completed[date] || []), exId];
     }
+    Object.assign(state.exercises[exId], values); // status and note
   });
   if (saved) opened.delete(exId);
   return saved;
@@ -541,6 +542,7 @@ function render() {
     exercises: exercisesScreen,
     addExercise: addExerciseScreen,
     editExercise: editExerciseScreen,
+    completeExercise: completeExerciseScreen,
     chart: chartScreen,
     addSet: addSetScreen,
     editSet: editSetScreen
@@ -602,9 +604,6 @@ function todayScreen() {
     }
 
     const edit = () => show("editExercise", { exId });
-    const mark = (label, value) => button(label, () => {
-      if (setComplete(exId, value)) render();
-    });
     const add = button("Add set", () => show("addSet", { exId }));
     const pair = (...buttons) => el("div", { className: "pair" }, ...buttons);
     const note = exercise.note
@@ -613,10 +612,14 @@ function todayScreen() {
     let actions = [add];
     if (complete) {
       actions = [
-        pair(add, button("Edit exercise", edit)), mark("Not complete", false)
+        pair(add, button("Edit exercise", edit)),
+        button("Not complete", () => {
+          if (setComplete(today, exId, false)) render();
+        })
       ];
     } else if (todaySets().some(set => set.exId === exId)) {
-      actions = [pair(add, mark("Complete", true))];
+      const ask = () => show("completeExercise", { exId, date: today });
+      actions = [pair(add, button("Complete", ask))];
     }
 
     return el("section", {},
@@ -886,6 +889,44 @@ function addExerciseScreen() {
     ...list,
     el("h2", {}, "New exercise"),
     form,
+    button("Cancel", () => show("today"))
+  ];
+}
+
+// Asks for the status and note before completing an exercise. The view holds the
+// day, so a form left open past midnight still completes the right one.
+function completeExerciseScreen() {
+  const { exId, date } = view;
+  const exercise = getExercise(exId);
+  let status = exercise.status;
+
+  // The chosen button is marked without rendering, which would lose the typed note.
+  const options = Object.entries(STATUS_LABELS).map(([key, label]) => {
+    const node = button(label, () => { status = key; markChosen(); });
+    return [key, node];
+  });
+  const markChosen = () => options.forEach(([key, node]) =>
+    node.setAttribute("aria-pressed", String(key === status)));
+  markChosen();
+
+  const group = el("div", { className: "pair" }, ...options.map(([, node]) => node));
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", "Status");
+  const note = el("textarea", { value: exercise.note, rows: 3 });
+
+  return [
+    el("h1", {}, exercise.name),
+    el("form", {
+      onsubmit: event => {
+        event.preventDefault();
+        const values = { status, note: note.value.trim() };
+        if (setComplete(date, exId, true, values)) show("today");
+      }
+    },
+      el("p", { className: "group-label" }, "Status for next time"),
+      group,
+      field("Note", note),
+      el("button", { type: "submit", className: "primary" }, "Complete")),
     button("Cancel", () => show("today"))
   ];
 }
