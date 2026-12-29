@@ -37,10 +37,6 @@ ol {
   padding-left: 28px;
 }
 
-li {
-  padding: 6px 0;
-}
-
 button,
 input,
 select {
@@ -67,6 +63,20 @@ button.primary {
   background: #0057c2;
   color: #fff;
   font-weight: 600;
+}
+
+button.row {
+  padding: 8px 0;
+  border: 0;
+  font-weight: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+button.danger {
+  margin-top: 32px;
+  border-color: #b00020;
+  color: #b00020;
 }
 
 input,

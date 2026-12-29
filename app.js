@@ -147,6 +147,34 @@ function addSet(exId, values) {
   return saved;
 }
 
+function updateSet(date, index, values) {
+  return commit(() => Object.assign(state.sessions[date][index], values));
+}
+
+// A day without sets is removed.
+function deleteSet(date, index) {
+  return commit(() => {
+    state.sessions[date].splice(index, 1);
+    if (state.sessions[date].length === 0) delete state.sessions[date];
+  });
+}
+
+function renameExercise(exId, name) {
+  if (state.exercises[exId]) {
+    return commit(() => { state.exercises[exId].name = name; });
+  }
+  pending.get(exId).name = name; // not stored yet
+  return true;
+}
+
+// A stored exercise is only marked as deleted, so its sets keep their name.
+function deleteExercise(exId) {
+  const done = !state.exercises[exId] ||
+    commit(() => { state.exercises[exId].deleted = true; });
+  if (done) pending.delete(exId);
+  return done;
+}
+
 // Whole number above 0, or null.
 function parseCount(text) {
   const value = /^\d+$/.test(text.trim()) ? Number(text) : 0;
@@ -182,8 +210,8 @@ function numberInput(inputMode, value) {
   return el("input", { type: "text", inputMode, value, autocomplete: "off" });
 }
 
-function show(name, exId) {
-  view = { name, exId };
+function show(name, params) {
+  view = { name, ...params };
   render();
   window.scrollTo(0, 0);
 }
@@ -192,7 +220,9 @@ function render() {
   const screens = {
     today: todayScreen,
     addExercise: addExerciseScreen,
-    addSet: addSetScreen
+    editExercise: editExerciseScreen,
+    addSet: addSetScreen,
+    editSet: editSetScreen
   };
   document.getElementById("screen").replaceChildren(...screens[view.name]());
 }
@@ -205,11 +235,20 @@ function describeSet(set) {
 
 function todayScreen() {
   const sections = todayExerciseIds().map(exId => {
-    const sets = todaySets().filter(set => set.exId === exId);
+    const exercise = getExercise(exId);
+    const rows = todaySets().flatMap((set, index) => set.exId !== exId ? [] : [
+      el("li", {}, button(describeSet(set),
+        () => show("editSet", { date: today, index }), "row"))
+    ]);
+    const list = el("ol", {}, ...rows);
+    if (exercise.deleted) {
+      return el("section", {}, el("h2", {}, exercise.name), list);
+    }
     return el("section", {},
-      el("h2", {}, getExercise(exId).name),
-      el("ol", {}, ...sets.map(set => el("li", {}, describeSet(set)))),
-      button("Add set", () => show("addSet", exId)));
+      el("h2", {}, button(exercise.name,
+        () => show("editExercise", { exId }), "row")),
+      list,
+      button("Add set", () => show("addSet", { exId })));
   });
   return [
     el("h1", {}, formatDate(today)),
@@ -268,16 +307,79 @@ function addExerciseScreen() {
   ];
 }
 
-function addSetScreen() {
+function editExerciseScreen() {
   const { exId } = view;
   const exercise = getExercise(exId);
-  const previous = previousSet(exId);
+  const name = el("input", {
+    type: "text", value: exercise.name, autocomplete: "off"
+  });
+  const message = el("p", { className: "message", role: "alert" });
+
+  const form = el("form", {
+    onsubmit: event => {
+      event.preventDefault();
+      const newName = name.value.trim();
+      message.textContent = newName ? "" : "Enter a name.";
+      if (newName && renameExercise(exId, newName)) show("today");
+    }
+  },
+    field("Name", name),
+    message,
+    el("button", { type: "submit", className: "primary" }, "Save"));
+
+  const remove = () => {
+    const question = `Delete "${exercise.name}"? This cannot be undone. ` +
+      "Sets already logged are kept.";
+    if (confirm(question) && deleteExercise(exId)) show("today");
+  };
+
+  return [
+    el("h1", {}, "Edit exercise"),
+    form,
+    button("Cancel", () => show("today")),
+    button("Delete exercise", remove, "danger")
+  ];
+}
+
+function addSetScreen() {
+  const { exId } = view;
   const unit = state.settings.unit;
+  return [
+    el("h1", {}, getExercise(exId).name),
+    setForm(getExercise(exId).type, previousSet(exId), unit,
+      values => addSet(exId, values)),
+    button("Cancel", () => show("today"))
+  ];
+}
+
+function editSetScreen() {
+  const { date, index } = view;
+  const set = state.sessions[date][index];
+  const exercise = getExercise(set.exId);
+
+  const remove = () => {
+    const question = `Delete this set (${describeSet(set)})? ` +
+      "This cannot be undone.";
+    if (confirm(question) && deleteSet(date, index)) show("today");
+  };
+
+  return [
+    el("h1", {}, exercise.name),
+    setForm(exercise.type, set, set.unit,
+      values => updateSet(date, index, values)),
+    button("Cancel", () => show("today")),
+    button("Delete set", remove, "danger")
+  ];
+}
+
+// Form for one set, filled from initial (a set or null). onSave receives the
+// checked values and returns true if they were stored.
+function setForm(type, initial, unit, onSave) {
   const message = el("p", { className: "message", role: "alert" });
 
   let fields, read;
-  if (exercise.type === "time") {
-    const seconds = numberInput("numeric", previous ? previous.seconds : "");
+  if (type === "time") {
+    const seconds = numberInput("numeric", initial ? initial.seconds : "");
     fields = [field("Seconds", seconds)];
     read = () => {
       const value = parseCount(seconds.value);
@@ -285,8 +387,8 @@ function addSetScreen() {
       return { seconds: value };
     };
   } else {
-    const load = numberInput("decimal", previous ? previous.load : "");
-    const reps = numberInput("numeric", previous ? previous.reps : "");
+    const load = numberInput("decimal", initial ? initial.load : "");
+    const reps = numberInput("numeric", initial ? initial.reps : "");
     fields = [field(`Weight (${unit})`, load), field("Reps", reps)];
     read = () => {
       const loadValue = parseLoad(load.value);
@@ -297,24 +399,18 @@ function addSetScreen() {
     };
   }
 
-  const form = el("form", {
+  return el("form", {
     onsubmit: event => {
       event.preventDefault();
       const values = read();
       message.textContent = values.error || "";
       if (values.error) return;
-      if (addSet(exId, values)) show("today");
+      if (onSave(values)) show("today");
     }
   },
     ...fields,
     message,
     el("button", { type: "submit", className: "primary" }, "Save"));
-
-  return [
-    el("h1", {}, exercise.name),
-    form,
-    button("Cancel", () => show("today"))
-  ];
 }
 
 // ---- Start ----
