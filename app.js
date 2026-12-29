@@ -1083,9 +1083,14 @@ function lineChart(points, unit, title) {
 
 function addSetScreen() {
   const { exId } = view;
+  // For the first set of the day, reps or seconds are left for the user to enter.
+  let initial = previousSet(exId);
+  if (initial && !todaySets().some(set => set.exId === exId)) {
+    initial = { ...initial, reps: "", seconds: "" };
+  }
   return [
     el("h1", {}, getExercise(exId).name),
-    setForm(getExercise(exId).type, previousSet(exId),
+    setForm(getExercise(exId).type, initial,
       values => addSet(exId, values), () => show("today")),
     button("Cancel", () => show("today"))
   ];
