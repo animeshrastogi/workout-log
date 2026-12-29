@@ -232,6 +232,19 @@ function setComplete(exId, complete) {
   return saved;
 }
 
+// Stores an exercise without a set, so it can be picked later.
+function addExercise(exercise) {
+  const exId = newExerciseId();
+  return commit(() => { state.exercises[exId] = exercise; });
+}
+
+// Exercises that can be picked, as [exId, exercise], sorted by name.
+function availableExercises() {
+  return Object.entries(state.exercises)
+    .filter(([, exercise]) => !exercise.deleted)
+    .sort(([, a], [, b]) => a.name.localeCompare(b.name));
+}
+
 // Changes the name, status or note of an exercise.
 function updateExercise(exId, values) {
   if (state.exercises[exId]) {
@@ -525,6 +538,7 @@ function render() {
     today: todayScreen,
     history: historyScreen,
     settings: settingsScreen,
+    exercises: exercisesScreen,
     addExercise: addExerciseScreen,
     editExercise: editExerciseScreen,
     chart: chartScreen,
@@ -730,6 +744,9 @@ function settingsScreen() {
     el("h1", {}, "Settings"),
     field("Weight unit", unit),
     el("section", { className: "actions" },
+      el("h2", {}, "Exercises"),
+      button("Manage exercises", () => show("exercises"))),
+    el("section", { className: "actions" },
       el("h2", {}, "Backup"),
       button("Export backup", () => exportAs(
         `workout-backup-${todayKey()}.json`, "application/json", backupText)),
@@ -744,11 +761,61 @@ function settingsScreen() {
   ];
 }
 
+// Inputs for a new exercise. read() returns the exercise, or { error }.
+function exerciseFields() {
+  const name = el("input", { type: "text", autocomplete: "off" });
+  const type = select({ weight: "Weight and reps", time: "Time" }, "weight");
+  const read = () => name.value.trim()
+    ? {
+      name: name.value.trim(), type: type.value,
+      status: "continue", note: "", deleted: false
+    }
+    : { error: "Enter a name." };
+  const nodes = [
+    field("Name", name), field("Type (cannot be changed later)", type)
+  ];
+  return { nodes, type, read };
+}
+
+// All exercises, to add, rename or delete them without logging a set.
+function exercisesScreen() {
+  const { nodes, read } = exerciseFields();
+  const message = el("p", { className: "message", role: "alert" });
+  const form = el("form", {
+    onsubmit: event => {
+      event.preventDefault();
+      const exercise = read();
+      message.textContent = exercise.error || "";
+      if (exercise.error) return;
+      if (addExercise(exercise)) {
+        show("exercises", { notice: `"${exercise.name}" added.` });
+      }
+    }
+  },
+    ...nodes,
+    message,
+    el("button", { type: "submit", className: "primary" }, "Add"));
+
+  const rows = availableExercises().map(([exId, exercise]) =>
+    button(exercise.name,
+      () => show("editExercise", { exId, from: "exercises" })));
+
+  return [
+    el("h1", {}, "Exercises"),
+    el("h2", {}, "New exercise"),
+    form,
+    el("p", { role: "status" }, view.notice || ""),
+    el("h2", {}, "Your exercises"),
+    rows.length > 0
+      ? el("div", { className: "list" }, ...rows)
+      : el("p", {}, "No exercises yet."),
+    button("Back", () => show("settings"))
+  ];
+}
+
 function addExerciseScreen() {
   const shown = todayExerciseIds();
-  const existing = Object.entries(state.exercises)
-    .filter(([exId, ex]) => !ex.deleted && !shown.includes(exId))
-    .sort(([, a], [, b]) => a.name.localeCompare(b.name));
+  const existing = availableExercises().filter(([exId]) => !shown.includes(exId));
 
   // Cancelling the set leaves the exercise in Today without one.
   const pick = (exId, exercise) => {
@@ -756,8 +823,7 @@ function addExerciseScreen() {
     show("addSet", { exId });
   };
 
-  const name = el("input", { type: "text", autocomplete: "off" });
-  const type = select({ weight: "Weight and reps", time: "Time" }, "weight");
+  const { nodes, type, read } = exerciseFields();
   const message = el("p", { className: "message", role: "alert" });
 
   // Both kinds are kept, so switching the type back does not lose typed values.
@@ -782,33 +848,29 @@ function addExerciseScreen() {
   const form = el("form", {
     onsubmit: event => {
       event.preventDefault();
-      if (!name.value.trim()) {
-        message.textContent = "Enter a name.";
-        return;
-      }
+      const exercise = read();
       const fields = firstSet[type.value];
       const values = fields.isEmpty() ? null : fields.read();
-      message.textContent = values?.error || "";
-      if (values?.error) return;
-      const exercise = {
-        name: name.value.trim(), type: type.value,
-        status: "continue", note: "", deleted: false
-      };
+      message.textContent = exercise.error || values?.error || "";
+      if (message.textContent) return;
       if (create(exercise, values)) show("today");
     }
   },
-    field("Name", name),
-    field("Type (cannot be changed later)", type),
+    ...nodes,
     el("h3", {}, "First set (optional)"),
     setArea,
     message,
     el("button", { type: "submit", className: "primary" }, "Create"));
 
-  const list = existing.length === 0 ? [] : [
-    el("h2", {}, "Pick an exercise"),
-    el("div", { className: "list" }, ...existing.map(([exId, exercise]) =>
-      button(exercise.name, () => pick(exId, exercise))))
-  ];
+  const picker = select({
+    "": "Choose…",
+    ...Object.fromEntries(existing.map(([exId, { name }]) => [exId, name]))
+  }, "");
+  picker.onchange = () => {
+    if (picker.value) pick(picker.value, state.exercises[picker.value]);
+  };
+  const list = existing.length === 0
+    ? [] : [field("Pick one of your exercises", picker)];
 
   return [
     el("h1", {}, "Add exercise"),
@@ -820,7 +882,7 @@ function addExerciseScreen() {
 }
 
 function editExerciseScreen() {
-  const { exId } = view;
+  const { exId, from = "today" } = view; // from: the screen to return to
   const exercise = getExercise(exId);
   const shown = view.draft || exercise; // draft: unsaved input, back from chart
   const name = el("input", {
@@ -837,7 +899,7 @@ function editExerciseScreen() {
         name: name.value.trim(), status: status.value, note: note.value.trim()
       };
       message.textContent = values.name ? "" : "Enter a name.";
-      if (values.name && updateExercise(exId, values)) show("today");
+      if (values.name && updateExercise(exId, values)) show(from);
     }
   },
     field("Name", name),
@@ -851,11 +913,11 @@ function editExerciseScreen() {
     const lost = sets === 0 ? "It has no sets."
       : `${plural(sets, "set")} on ${plural(days, "day")} will be deleted too.`;
     const question = `Delete "${exercise.name}"? ${lost} This cannot be undone.`;
-    if (confirm(question) && deleteExercise(exId)) show("today");
+    if (confirm(question) && deleteExercise(exId)) show(from);
   };
 
   const openChart = () => show("chart", {
-    exId, metric: "max", range: "3m",
+    exId, from, metric: "max", range: "3m",
     draft: { name: name.value, status: status.value, note: note.value }
   });
 
@@ -863,7 +925,7 @@ function editExerciseScreen() {
     el("h1", {}, "Edit exercise"),
     button("Show chart", openChart, "chart-link"),
     form,
-    button("Cancel", () => show("today")),
+    button("Cancel", () => show(from)),
     button("Delete exercise", remove, "danger")
   ];
 }
@@ -875,7 +937,7 @@ const CHART_RANGES = {
 };
 
 function chartScreen() {
-  const { exId, metric, range, draft } = view;
+  const { exId, from, metric, range, draft } = view;
   const exercise = getExercise(exId);
   const isTime = exercise.type === "time";
   const unit = isTime ? "s" : state.settings.unit;
@@ -918,7 +980,7 @@ function chartScreen() {
         option(label, { range: key }))),
     el("h2", {}, `${titles[metric]} (${unit})`),
     ...content,
-    button("Back", () => show("editExercise", { exId, draft }))
+    button("Back", () => show("editExercise", { exId, from, draft }))
   ];
 }
 
