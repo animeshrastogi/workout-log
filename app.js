@@ -95,7 +95,10 @@ function commit(change) {
 // ---- Dates ----
 
 function todayKey() {
-  const d = new Date();
+  return dateKey(new Date());
+}
+
+function dateKey(d) {
   const pad = n => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
@@ -354,6 +357,57 @@ function replaceAllData(data) {
   return saved;
 }
 
+// ---- Chart data ----
+
+// The same day some months earlier, or the last day of that month if shorter.
+function monthsBefore(key, months) {
+  const [year, month, day] = key.split("-").map(Number);
+  const first = new Date(year, month - 1 - months, 1);
+  const length = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+  return dateKey(new Date(first.getFullYear(), first.getMonth(),
+    Math.min(day, length)));
+}
+
+// One { date, value } per day with sets of the exercise, oldest first, up to
+// today. metric is "max" or "total"; months is null for all days. Loads are
+// converted first, so the values match the sets as shown.
+function chartPoints(exId, metric, months) {
+  const start = months === null ? "" : monthsBefore(today, months);
+  const points = [];
+  for (const date of Object.keys(state.sessions).sort()) {
+    if (date < start || date > today) continue;
+    const sets = state.sessions[date].filter(set => set.exId === exId);
+    if (sets.length === 0) continue;
+    const values = sets.map(set => {
+      if ("seconds" in set) return set.seconds;
+      return metric === "max" ? displayLoad(set) : set.reps * displayLoad(set);
+    });
+    const value = metric === "max"
+      ? Math.max(...values)
+      : Number(values.reduce((sum, v) => sum + v, 0).toFixed(2));
+    points.push({ date, value });
+  }
+  return points;
+}
+
+// 2 to 6 round axis values, the outer ones enclosing all given values.
+function axisTicks(values) {
+  const low = Math.min(...values);
+  const high = Math.max(...values);
+  const rough = (high - low || high / 5 || 3) / 3;
+  const power = 10 ** Math.floor(Math.log10(rough));
+  const step = power * [1, 2, 5, 10].find(n => n * power >= rough);
+  let from = Math.floor(low / step);
+  let to = Math.ceil(high / step);
+  if (from === to) {
+    from = Math.max(0, from - 1);
+    to += 1;
+  }
+  const ticks = [];
+  for (let i = from; i <= to; i++) ticks.push(Number((i * step).toPrecision(12)));
+  return ticks;
+}
+
 // ---- Rendering ----
 
 // Creates an element. Strings in children become text, never HTML.
@@ -395,6 +449,7 @@ function render() {
     settings: settingsScreen,
     addExercise: addExerciseScreen,
     editExercise: editExerciseScreen,
+    chart: chartScreen,
     addSet: addSetScreen,
     editSet: editSetScreen
   };
@@ -621,11 +676,12 @@ function addExerciseScreen() {
 function editExerciseScreen() {
   const { exId } = view;
   const exercise = getExercise(exId);
+  const shown = view.draft || exercise; // draft: unsaved input, back from chart
   const name = el("input", {
-    type: "text", value: exercise.name, autocomplete: "off"
+    type: "text", value: shown.name, autocomplete: "off"
   });
-  const status = select(STATUS_LABELS, exercise.status);
-  const note = el("textarea", { value: exercise.note, rows: 3 });
+  const status = select(STATUS_LABELS, shown.status);
+  const note = el("textarea", { value: shown.note, rows: 3 });
   const message = el("p", { className: "message", role: "alert" });
 
   const form = el("form", {
@@ -650,12 +706,160 @@ function editExerciseScreen() {
     if (confirm(question) && deleteExercise(exId)) show("today");
   };
 
+  const openChart = () => show("chart", {
+    exId, metric: "max", range: "3m",
+    draft: { name: name.value, status: status.value, note: note.value }
+  });
+
   return [
     el("h1", {}, "Edit exercise"),
+    button("Show chart", openChart, "chart-link"),
     form,
     button("Cancel", () => show("today")),
     button("Delete exercise", remove, "danger")
   ];
+}
+
+const CHART_RANGES = {
+  "3m": { label: "3 months", months: 3 },
+  "1y": { label: "1 year", months: 12 },
+  all: { label: "All", months: null }
+};
+
+function chartScreen() {
+  const { exId, metric, range, draft } = view;
+  const exercise = getExercise(exId);
+  const isTime = exercise.type === "time";
+  const unit = isTime ? "s" : state.settings.unit;
+  const points = chartPoints(exId, metric, CHART_RANGES[range].months);
+
+  // One button of a group; the chosen one is marked.
+  const option = (label, change) => {
+    const node = button(label, () => {
+      Object.assign(view, change);
+      render();
+    });
+    const [[key, value]] = Object.entries(change);
+    node.setAttribute("aria-pressed", String(view[key] === value));
+    return node;
+  };
+
+  const titles = isTime
+    ? { max: "Longest time per day", total: "Total time per day" }
+    : { max: "Heaviest load per day", total: "Total per day, reps × load" };
+
+  const content = points.length === 0
+    ? [el("p", {}, "No sets in this range.")]
+    : [
+      ...lineChart(points, unit, `${titles[metric]} (${unit})`),
+      el("details", {},
+        el("summary", {}, "All values"),
+        el("table", {}, ...points.toReversed().map(({ date, value }) =>
+          el("tr", {},
+            el("td", {}, shortDate(date)),
+            el("td", {}, `${value} ${unit}`)))))
+    ];
+
+  return [
+    el("h1", {}, exercise.name),
+    el("div", { className: "pair" },
+      option("Max", { metric: "max" }),
+      option("Total", { metric: "total" })),
+    el("div", { className: "pair" },
+      ...Object.entries(CHART_RANGES).map(([key, { label }]) =>
+        option(label, { range: key }))),
+    el("h2", {}, `${titles[metric]} (${unit})`),
+    ...content,
+    button("Back", () => show("editExercise", { exId, draft }))
+  ];
+}
+
+function shortDate(key) {
+  const [year, month, day] = key.split("-").map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString(undefined,
+    { day: "numeric", month: "short", year: "numeric" });
+}
+
+function svg(tag, attributes, ...children) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [name, value] of Object.entries(attributes)) {
+    node.setAttribute(name, value);
+  }
+  node.append(...children);
+  return node;
+}
+
+// A line chart of one or more points, and a line of text with the value of the
+// selected one. Tap or drag on the chart to select; the latest is selected first.
+function lineChart(points, unit, title) {
+  const width = 343;
+  const height = 230;
+  const ticks = axisTicks(points.map(point => point.value));
+  const labelWidth = Math.max(...ticks.map(tick => String(tick).length)) * 7;
+  const left = labelWidth + 14;
+  const right = width - 10;
+  const top = 12;
+  const bottom = height - 30;
+
+  // Whole days, counted in UTC so that clock changes do not matter.
+  const dayNumber = key => Date.parse(key) / 86400000;
+  const firstDay = dayNumber(points[0].date);
+  const days = dayNumber(points.at(-1).date) - firstDay;
+  const x = date => days === 0
+    ? (left + right) / 2
+    : left + (dayNumber(date) - firstDay) / days * (right - left);
+  const lowest = ticks[0];
+  const y = value =>
+    bottom - (value - lowest) / (ticks.at(-1) - lowest) * (bottom - top);
+
+  const grid = ticks.flatMap(tick => [
+    svg("line", { class: "grid", x1: left, x2: right, y1: y(tick), y2: y(tick) }),
+    svg("text", { x: left - 8, y: y(tick) + 4, "text-anchor": "end" }, String(tick))
+  ]);
+  const dateLabel = (point, anchor) => svg("text",
+    { x: x(point.date), y: height - 8, "text-anchor": anchor },
+    shortDate(point.date));
+  const dates = days === 0
+    ? [dateLabel(points[0], "middle")]
+    : [dateLabel(points[0], "start"), dateLabel(points.at(-1), "end")];
+
+  const line = svg("polyline", {
+    class: "line",
+    points: points.map(p => `${x(p.date)},${y(p.value)}`).join(" ")
+  });
+  const radius = points.length > 40 ? 2 : 4;
+  const dots = points.map(p =>
+    svg("circle", { class: "dot", cx: x(p.date), cy: y(p.value), r: radius }));
+
+  const guide = svg("line", { class: "guide", y1: top, y2: bottom });
+  const marker = svg("circle", { class: "dot selected", r: 6 });
+  const selected = el("p", { className: "selected-value", role: "status" });
+  const choose = point => {
+    guide.setAttribute("x1", x(point.date));
+    guide.setAttribute("x2", x(point.date));
+    marker.setAttribute("cx", x(point.date));
+    marker.setAttribute("cy", y(point.value));
+    selected.replaceChildren(
+      el("strong", {}, `${point.value} ${unit}`), ` on ${shortDate(point.date)}`);
+  };
+  choose(points.at(-1));
+
+  const chart = svg("svg", {
+    class: "chart", viewBox: `0 0 ${width} ${height}`, role: "img",
+    "aria-label": `${title}. All values are listed below the chart.`
+  }, ...grid, ...dates, guide, line, ...dots, marker);
+
+  const pick = event => {
+    const box = chart.getBoundingClientRect();
+    const tapped = (event.clientX - box.left) / box.width * width;
+    const distance = point => Math.abs(x(point.date) - tapped);
+    choose(points.reduce((best, point) =>
+      distance(point) < distance(best) ? point : best));
+  };
+  chart.onpointerdown = pick;
+  chart.onpointermove = pick;
+
+  return [selected, chart];
 }
 
 function addSetScreen() {

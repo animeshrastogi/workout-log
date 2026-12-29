@@ -136,6 +136,80 @@ button:disabled {
   color: #767676;
 }
 
+button[aria-pressed="true"] {
+  border-color: #0057c2;
+  background: #0057c2;
+  color: #fff;
+  font-weight: 600;
+}
+
+.chart-link {
+  margin-bottom: 16px;
+}
+
+/* Vertical swipes still scroll the page; sideways ones select a point. */
+.chart {
+  display: block;
+  width: 100%;
+  max-width: 600px;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.chart text {
+  fill: #555;
+  font-size: 12px;
+}
+
+.chart .grid {
+  stroke: #ddd;
+}
+
+.chart .guide {
+  stroke: #999;
+}
+
+.chart .line {
+  fill: none;
+  stroke: #0057c2;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.chart .dot {
+  fill: #0057c2;
+}
+
+.chart .selected {
+  stroke: #fff;
+  stroke-width: 2;
+}
+
+.selected-value {
+  margin: 0 0 8px;
+}
+
+summary {
+  padding: 10px 0;
+  color: #0057c2;
+}
+
+table {
+  width: 100%;
+  margin-bottom: 16px;
+  border-collapse: collapse;
+}
+
+td {
+  padding: 8px 0;
+  border-top: 1px solid #ddd;
+}
+
+td:last-child {
+  text-align: right;
+}
+
 .actions button {
   min-height: 52px;
   margin-bottom: 8px;
