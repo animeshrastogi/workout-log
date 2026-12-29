@@ -19,7 +19,8 @@ function emptyState() {
     version: DATA_VERSION,
     settings: { unit: "kg" },
     exercises: {},
-    sessions: {}
+    sessions: {},
+    completed: {}
   };
 }
 
@@ -45,9 +46,11 @@ function load() {
       state = emptyState(); // first run
     } else {
       const data = JSON.parse(text);
+      // Data from before exercises could be completed has no such list.
+      if (isObject(data) && !("completed" in data)) data.completed = {};
       if (!isObject(data) || data.version !== DATA_VERSION ||
           !isObject(data.settings) || !isObject(data.exercises) ||
-          !isObject(data.sessions)) {
+          !isObject(data.sessions) || !isObject(data.completed)) {
         throw new Error("Unknown data format or version");
       }
       state = data;
@@ -119,6 +122,9 @@ let view = { name: "today" };
 // Kept in memory only. They are stored together with their first set.
 const pending = new Map();
 
+// Completed exercises whose sets are shown in Today. The others are collapsed.
+const opened = new Set();
+
 function getExercise(exId) {
   return state.exercises[exId] || pending.get(exId);
 }
@@ -148,10 +154,12 @@ function copyableSets(date) {
 }
 
 // Appends independent copies, so editing them never changes the original day.
+// Exercises that get new sets are not complete any more.
 function copyIntoToday(date) {
   const copies = structuredClone(copyableSets(date));
   const saved = commit(() => {
     state.sessions[today] = [...todaySets(), ...copies];
+    copies.forEach(set => unmarkComplete(today, set.exId));
   });
   if (saved) copies.forEach(set => pending.delete(set.exId));
   return saved;
@@ -180,12 +188,39 @@ function updateSet(date, index, values) {
   return commit(() => Object.assign(state.sessions[date][index], values));
 }
 
-// A day without sets is removed.
+// A day without sets is removed. An exercise without sets cannot be complete.
 function deleteSet(date, index) {
   return commit(() => {
-    state.sessions[date].splice(index, 1);
+    const [{ exId }] = state.sessions[date].splice(index, 1);
+    if (!state.sessions[date].some(set => set.exId === exId)) {
+      unmarkComplete(date, exId);
+    }
     if (state.sessions[date].length === 0) delete state.sessions[date];
   });
+}
+
+function isComplete(date, exId) {
+  return (state.completed[date] || []).includes(exId);
+}
+
+// Only changes state, so call it inside commit().
+function unmarkComplete(date, exId) {
+  if (!isComplete(date, exId)) return;
+  const others = state.completed[date].filter(id => id !== exId);
+  if (others.length > 0) state.completed[date] = others;
+  else delete state.completed[date];
+}
+
+// Marks an exercise as complete for today, or not. The last one is at the end.
+function setComplete(exId, complete) {
+  const saved = commit(() => {
+    unmarkComplete(today, exId);
+    if (complete) {
+      state.completed[today] = [...(state.completed[today] || []), exId];
+    }
+  });
+  if (saved) opened.delete(exId);
+  return saved;
 }
 
 // Changes the name, status or note of an exercise.
@@ -216,6 +251,7 @@ function deleteExercise(exId) {
       if (kept.length > 0) state.sessions[date] = kept;
       else delete state.sessions[date];
     }
+    Object.keys(state.completed).forEach(date => unmarkComplete(date, exId));
   });
   if (done) pending.delete(exId);
   return done;
@@ -360,6 +396,19 @@ function parseBackup(text) {
       return { exId, reps, load, unit };
     });
   }
+
+  // Missing in backups made before exercises could be completed.
+  const completed = "completed" in data ? data.completed : {};
+  check(isObject(completed), "Its completed exercises are not valid.");
+  for (const [date, exIds] of Object.entries(completed)) {
+    const reason = `The completed exercises of ${date} are not valid.`;
+    check(isDateKey(date) && Object.hasOwn(result.sessions, date) &&
+      Array.isArray(exIds) && exIds.length > 0 &&
+      new Set(exIds).size === exIds.length, reason);
+    check(exIds.every(exId =>
+      result.sessions[date].some(set => set.exId === exId)), reason);
+    result.completed[date] = [...exIds];
+  }
   return result;
 }
 
@@ -368,8 +417,12 @@ function replaceAllData(data) {
   const wasUnreadable = loadFailed;
   loadFailed = false;
   const saved = commit(() => { state = data; });
-  if (saved) pending.clear();
-  else loadFailed = wasUnreadable;
+  if (saved) {
+    pending.clear();
+    opened.clear();
+  } else {
+    loadFailed = wasUnreadable;
+  }
   return saved;
 }
 
@@ -520,22 +573,59 @@ function todayScreen() {
     if (exercise.deleted) {
       return el("section", {}, el("h2", {}, exercise.name), list);
     }
+    const complete = isComplete(today, exId);
+    if (complete && !opened.has(exId)) {
+      return el("section", {}, completedHeading(exId));
+    }
+
+    const edit = () => show("editExercise", { exId });
+    const mark = (label, value) => button(label, () => {
+      if (setComplete(exId, value)) render();
+    });
+    const add = button("Add set", () => show("addSet", { exId }));
+    const pair = (...buttons) => el("div", { className: "pair" }, ...buttons);
     const note = exercise.note
       ? [el("p", { className: "note" }, exercise.note)] : [];
+
+    let actions = [add];
+    if (complete) {
+      actions = [
+        pair(add, button("Edit exercise", edit)), mark("Not complete", false)
+      ];
+    } else if (todaySets().some(set => set.exId === exId)) {
+      actions = [pair(add, mark("Complete", true))];
+    }
+
     return el("section", {},
-      el("h2", {}, button(exercise.name,
-        () => show("editExercise", { exId }), "row")),
+      complete
+        ? completedHeading(exId)
+        : el("h2", {}, button(exercise.name, edit, "row")),
       el("p", { className: "status" },
         `Status: ${STATUS_LABELS[exercise.status]}`),
       ...note,
       list,
-      button("Add set", () => show("addSet", { exId })));
+      ...actions);
   });
   return [
     el("h1", {}, formatDate(today)),
     ...sections,
     button("Add exercise", () => show("addExercise"), "primary")
   ];
+}
+
+// Name, check mark and number of sets of an exercise completed today. Tapping it
+// shows or hides the rest.
+function completedHeading(exId) {
+  const count = todaySets().filter(set => set.exId === exId).length;
+  const node = button("", () => {
+    if (!opened.delete(exId)) opened.add(exId);
+    render();
+  }, "row completed");
+  node.append(
+    el("span", {}, `✓ ${getExercise(exId).name}`),
+    el("span", { className: "count" }, plural(count, "set")));
+  node.setAttribute("aria-expanded", String(opened.has(exId)));
+  return el("h2", {}, node);
 }
 
 function historyScreen() {

@@ -81,6 +81,24 @@ button.row {
   overflow-wrap: anywhere;
 }
 
+button.completed {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.completed span {
+  min-width: 0;
+}
+
+.completed .count {
+  flex-shrink: 0;
+  color: #555;
+  font-size: 17px;
+  font-weight: 400;
+}
+
 button.danger {
   margin-top: 32px;
   border-color: #b00020;
