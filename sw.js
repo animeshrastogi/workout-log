@@ -3,7 +3,7 @@
 // Change the number whenever any file below changes. Otherwise installed apps
 // keep using the old files.
 const CACHE_PREFIX = "workout-log-";
-const CACHE = CACHE_PREFIX + "v5";
+const CACHE = CACHE_PREFIX + "v6";
 const FILES = [
   "index.html", "style.css", "app.js", "manifest.json", "icon.png"
 ];

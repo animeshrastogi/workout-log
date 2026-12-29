@@ -139,8 +139,17 @@ function todaySets() {
   return state.sessions[today] || [];
 }
 
+// Unfinished exercises first: those without a set, then by their first set of the
+// day. After them the completed ones, then those deleted by older versions.
+// Each group has the newest on top.
 function todayExerciseIds() {
-  return [...new Set([...todaySets().map(set => set.exId), ...pending.keys()])];
+  const withSets = [...new Set(todaySets().map(set => set.exId))];
+  const deleted = withSets.filter(exId => getExercise(exId).deleted);
+  const completed = (state.completed[today] || [])
+    .filter(exId => !deleted.includes(exId));
+  const unfinished = [...withSets, ...pending.keys()]
+    .filter(exId => !deleted.includes(exId) && !completed.includes(exId));
+  return [unfinished, completed, deleted].flatMap(ids => ids.toReversed());
 }
 
 // Days before today that have sets, oldest first.
