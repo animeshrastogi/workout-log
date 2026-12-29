@@ -750,3 +750,9 @@ document.addEventListener("visibilitychange", () => {
 
 load();
 render();
+
+// Makes the app work offline. Without it the app still works while online.
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js")
+    .catch(err => console.error("offline setup failed:", err));
+}
