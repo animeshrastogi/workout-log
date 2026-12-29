@@ -2,6 +2,10 @@
 
 const STORAGE_KEY = "workout-log";
 const DATA_VERSION = 1;
+const LB_PER_KG = 2.20462;
+const STATUS_LABELS = {
+  continue: "Continue", increase: "Increase", decrease: "Decrease"
+};
 
 let state = emptyState();
 
@@ -179,11 +183,12 @@ function deleteSet(date, index) {
   });
 }
 
-function renameExercise(exId, name) {
+// Changes the name, status or note of an exercise.
+function updateExercise(exId, values) {
   if (state.exercises[exId]) {
-    return commit(() => { state.exercises[exId].name = name; });
+    return commit(() => Object.assign(state.exercises[exId], values));
   }
-  pending.get(exId).name = name; // not stored yet
+  Object.assign(pending.get(exId), values); // not stored yet
   return true;
 }
 
@@ -193,6 +198,20 @@ function deleteExercise(exId) {
     commit(() => { state.exercises[exId].deleted = true; });
   if (done) pending.delete(exId);
   return done;
+}
+
+// Changes only how loads are shown. Stored sets keep their load and unit.
+function setUnit(unit) {
+  return commit(() => { state.settings.unit = unit; });
+}
+
+// The load of a weight set in the chosen unit. A converted load is rounded to
+// 1 decimal; one already in that unit is returned exactly as stored.
+function displayLoad(set) {
+  const unit = state.settings.unit;
+  if (set.unit === unit) return set.load;
+  const load = unit === "lb" ? set.load * LB_PER_KG : set.load / LB_PER_KG;
+  return Math.round(load * 10) / 10;
 }
 
 // Whole number above 0, or null.
@@ -226,6 +245,13 @@ function field(label, input) {
   return el("label", { className: "field" }, label, input);
 }
 
+function select(labels, value) {
+  const node = el("select", {}, ...Object.entries(labels).map(([key, label]) =>
+    el("option", { value: key }, label)));
+  node.value = value;
+  return node;
+}
+
 function numberInput(inputMode, value) {
   return el("input", { type: "text", inputMode, value, autocomplete: "off" });
 }
@@ -240,6 +266,7 @@ function render() {
   const screens = {
     today: todayScreen,
     history: historyScreen,
+    settings: settingsScreen,
     addExercise: addExerciseScreen,
     editExercise: editExerciseScreen,
     addSet: addSetScreen,
@@ -251,7 +278,9 @@ function render() {
 
 // Tabs are hidden while a form is open.
 function renderTabs() {
-  const tabs = [["today", "Today"], ["history", "History"]];
+  const tabs = [
+    ["today", "Today"], ["history", "History"], ["settings", "Settings"]
+  ];
   const nav = document.getElementById("tabs");
   nav.hidden = !tabs.some(([name]) => name === view.name);
   nav.replaceChildren(...tabs.map(([name, label]) => {
@@ -270,7 +299,7 @@ function showDay(date) {
 function describeSet(set) {
   return "seconds" in set
     ? `${set.seconds} s`
-    : `${set.load} ${set.unit} × ${set.reps}`;
+    : `${displayLoad(set)} ${state.settings.unit} × ${set.reps}`;
 }
 
 // The sets of one exercise on one day. Tap a set to edit it.
@@ -290,9 +319,14 @@ function todayScreen() {
     if (exercise.deleted) {
       return el("section", {}, el("h2", {}, exercise.name), list);
     }
+    const note = exercise.note
+      ? [el("p", { className: "note" }, exercise.note)] : [];
     return el("section", {},
       el("h2", {}, button(exercise.name,
         () => show("editExercise", { exId }), "row")),
+      el("p", { className: "status" },
+        `Status: ${STATUS_LABELS[exercise.status]}`),
+      ...note,
       list,
       button("Add set", () => show("addSet", { exId })));
   });
@@ -343,6 +377,15 @@ function historyScreen() {
   ];
 }
 
+function settingsScreen() {
+  const unit = select({ kg: "Kilograms (kg)", lb: "Pounds (lb)" },
+    state.settings.unit);
+  unit.onchange = () => {
+    if (!setUnit(unit.value)) unit.value = state.settings.unit;
+  };
+  return [el("h1", {}, "Settings"), field("Weight unit", unit)];
+}
+
 function addExerciseScreen() {
   const shown = todayExerciseIds();
   const existing = Object.entries(state.exercises)
@@ -355,9 +398,7 @@ function addExerciseScreen() {
   };
 
   const name = el("input", { type: "text", autocomplete: "off" });
-  const type = el("select", {},
-    el("option", { value: "weight" }, "Weight and reps"),
-    el("option", { value: "time" }, "Time"));
+  const type = select({ weight: "Weight and reps", time: "Time" }, "weight");
   const message = el("p", { className: "message", role: "alert" });
 
   const form = el("form", {
@@ -399,17 +440,23 @@ function editExerciseScreen() {
   const name = el("input", {
     type: "text", value: exercise.name, autocomplete: "off"
   });
+  const status = select(STATUS_LABELS, exercise.status);
+  const note = el("textarea", { value: exercise.note, rows: 3 });
   const message = el("p", { className: "message", role: "alert" });
 
   const form = el("form", {
     onsubmit: event => {
       event.preventDefault();
-      const newName = name.value.trim();
-      message.textContent = newName ? "" : "Enter a name.";
-      if (newName && renameExercise(exId, newName)) show("today");
+      const values = {
+        name: name.value.trim(), status: status.value, note: note.value.trim()
+      };
+      message.textContent = values.name ? "" : "Enter a name.";
+      if (values.name && updateExercise(exId, values)) show("today");
     }
   },
     field("Name", name),
+    field("Status", status),
+    field("Note", note),
     message,
     el("button", { type: "submit", className: "primary" }, "Save"));
 
@@ -429,10 +476,9 @@ function editExerciseScreen() {
 
 function addSetScreen() {
   const { exId } = view;
-  const unit = state.settings.unit;
   return [
     el("h1", {}, getExercise(exId).name),
-    setForm(getExercise(exId).type, previousSet(exId), unit,
+    setForm(getExercise(exId).type, previousSet(exId),
       values => addSet(exId, values), () => show("today")),
     button("Cancel", () => show("today"))
   ];
@@ -443,6 +489,14 @@ function editSetScreen() {
   const set = state.sessions[date][index];
   const exercise = getExercise(set.exId);
 
+  // If the weight shown was not changed, the stored load and unit are kept, so
+  // rounding a converted load never alters them.
+  const save = values => {
+    const { load, unit, ...others } = values;
+    const keepLoad = exercise.type === "weight" && load === displayLoad(set);
+    return updateSet(date, index, keepLoad ? others : values);
+  };
+
   const remove = () => {
     const question = `Delete this set (${describeSet(set)})? ` +
       "This cannot be undone.";
@@ -451,16 +505,17 @@ function editSetScreen() {
 
   return [
     el("h1", {}, exercise.name),
-    setForm(exercise.type, set, set.unit,
-      values => updateSet(date, index, values), () => showDay(date)),
+    setForm(exercise.type, set, save, () => showDay(date)),
     button("Cancel", () => showDay(date)),
     button("Delete set", remove, "danger")
   ];
 }
 
-// Form for one set, filled from initial (a set or null). onSave receives the
-// checked values and returns true if they were stored; then onDone runs.
-function setForm(type, initial, unit, onSave, onDone) {
+// Form for one set, filled from initial (a set or null), with the weight in the
+// chosen unit. onSave receives the checked values and returns true if they were
+// stored; then onDone runs.
+function setForm(type, initial, onSave, onDone) {
+  const unit = state.settings.unit;
   const message = el("p", { className: "message", role: "alert" });
 
   let fields, read;
@@ -473,7 +528,7 @@ function setForm(type, initial, unit, onSave, onDone) {
       return { seconds: value };
     };
   } else {
-    const load = numberInput("decimal", initial ? initial.load : "");
+    const load = numberInput("decimal", initial ? displayLoad(initial) : "");
     const reps = numberInput("numeric", initial ? initial.reps : "");
     fields = [field(`Weight (${unit})`, load), field("Reps", reps)];
     read = () => {

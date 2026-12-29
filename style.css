@@ -40,7 +40,8 @@ ol {
 
 button,
 input,
-select {
+select,
+textarea {
   box-sizing: border-box;
   width: 100%;
   min-height: 44px;
@@ -81,9 +82,15 @@ button.danger {
 }
 
 input,
-select {
+select,
+textarea {
   min-height: 52px;
   margin-top: 4px;
+}
+
+textarea {
+  display: block;
+  resize: vertical;
 }
 
 .field {
@@ -107,6 +114,20 @@ select {
 .message {
   margin: 0;
   color: #b00020;
+}
+
+.status,
+.note {
+  margin: 0 0 8px;
+}
+
+.status {
+  color: #555;
+}
+
+.note {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 button:disabled {
