@@ -29,11 +29,6 @@ h2 {
   overflow-wrap: anywhere;
 }
 
-h3 {
-  margin: 0 0 8px;
-  font-size: 17px;
-}
-
 section {
   padding: 16px 0;
   border-top: 1px solid #ddd;
@@ -215,26 +210,6 @@ button[aria-pressed="true"] {
 
 .selected-value {
   margin: 0 0 8px;
-}
-
-summary {
-  padding: 10px 0;
-  color: #0057c2;
-}
-
-table {
-  width: 100%;
-  margin-bottom: 16px;
-  border-collapse: collapse;
-}
-
-td {
-  padding: 8px 0;
-  border-top: 1px solid #ddd;
-}
-
-td:last-child {
-  text-align: right;
 }
 
 .actions button {

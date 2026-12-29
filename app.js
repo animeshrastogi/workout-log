@@ -315,34 +315,6 @@ function backupText() {
     { ...state, exportedAt: new Date().toISOString() }, null, 2);
 }
 
-// A name starting with = + - @ gets a leading ' so that a spreadsheet does not
-// run it as a formula.
-function csvName(name) {
-  return /^[=+\-@]/.test(name) ? "'" + name : name;
-}
-
-function csvField(value) {
-  const text = String(value);
-  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-}
-
-// One row per set, oldest day first, with loads and units as stored.
-function csvText() {
-  const rows = [
-    ["date", "exercise", "type", "set", "reps", "load", "unit", "seconds"]
-  ];
-  for (const date of Object.keys(state.sessions).sort()) {
-    const counts = {};
-    for (const set of state.sessions[date]) {
-      const { name, type } = state.exercises[set.exId];
-      counts[set.exId] = (counts[set.exId] || 0) + 1;
-      rows.push([date, csvName(name), type, counts[set.exId],
-        set.reps ?? "", set.load ?? "", set.unit ?? "", set.seconds ?? ""]);
-    }
-  }
-  return rows.map(row => row.map(csvField).join(",") + "\r\n").join("");
-}
-
 // Opens the share sheet, or downloads the file where sharing is not possible.
 async function exportFile(name, type, text) {
   const file = new File([text], name, { type });
@@ -461,22 +433,17 @@ function monthsBefore(key, months) {
 }
 
 // One { date, value } per day with sets of the exercise, oldest first, up to
-// today. metric is "max" or "total"; months is null for all days. Loads are
-// converted first, so the values match the sets as shown.
-function chartPoints(exId, metric, months) {
+// today: the heaviest load or the longest time. months is null for all days. Loads
+// are converted first, so the values match the sets as shown.
+function chartPoints(exId, months) {
   const start = months === null ? "" : monthsBefore(today, months);
   const points = [];
   for (const date of Object.keys(state.sessions).sort()) {
     if (date < start || date > today) continue;
     const sets = state.sessions[date].filter(set => set.exId === exId);
     if (sets.length === 0) continue;
-    const values = sets.map(set => {
-      if ("seconds" in set) return set.seconds;
-      return metric === "max" ? displayLoad(set) : set.reps * displayLoad(set);
-    });
-    const value = metric === "max"
-      ? Math.max(...values)
-      : Number(values.reduce((sum, v) => sum + v, 0).toFixed(2));
+    const value = Math.max(
+      ...sets.map(set => "seconds" in set ? set.seconds : displayLoad(set)));
     points.push({ date, value });
   }
   return points;
@@ -606,17 +573,16 @@ function todayScreen() {
     const edit = () => show("editExercise", { exId });
     const add = button("Add set", () => show("addSet", { exId }));
     const pair = (...buttons) => el("div", { className: "pair" }, ...buttons);
+    const status = exercise.status === "continue" ? [] // the usual one
+      : [el("p", { className: "status" },
+        `Status: ${STATUS_LABELS[exercise.status]}`)];
     const note = exercise.note
       ? [el("p", { className: "note" }, exercise.note)] : [];
 
     let actions = [add];
     if (complete) {
-      actions = [
-        pair(add, button("Edit exercise", edit)),
-        button("Not complete", () => {
-          if (setComplete(today, exId, false)) render();
-        })
-      ];
+      const undo = () => { if (setComplete(today, exId, false)) render(); };
+      actions = [pair(add, button("Not complete", undo))];
     } else if (todaySets().some(set => set.exId === exId)) {
       const ask = () => show("completeExercise", { exId, date: today });
       actions = [pair(add, button("Complete", ask))];
@@ -626,8 +592,7 @@ function todayScreen() {
       complete
         ? completedHeading(exId)
         : el("h2", {}, button(exercise.name, edit, "row")),
-      el("p", { className: "status" },
-        `Status: ${STATUS_LABELS[exercise.status]}`),
+      ...status,
       ...note,
       list,
       ...actions);
@@ -713,10 +678,12 @@ function settingsScreen() {
   const message = el("p", { className: "message", role: "alert" });
 
   // Without readable data an export would be an empty file that looks valid.
-  const exportAs = (name, type, makeText) => {
+  const exportBackup = () => {
     message.textContent = loadFailed
       ? "Not exported: your saved data could not be read." : "";
-    if (!loadFailed) exportFile(name, type, makeText());
+    if (loadFailed) return;
+    exportFile(`workout-backup-${todayKey()}.json`, "application/json",
+      backupText());
   };
 
   const importFrom = async file => {
@@ -760,14 +727,9 @@ function settingsScreen() {
       button("Manage exercises", () => show("exercises"))),
     el("section", { className: "actions" },
       el("h2", {}, "Backup"),
-      button("Export backup", () => exportAs(
-        `workout-backup-${todayKey()}.json`, "application/json", backupText)),
+      button("Export backup", exportBackup),
       button("Import backup", () => picker.click()),
       picker),
-    el("section", { className: "actions" },
-      el("h2", {}, "Spreadsheet"),
-      button("Export CSV", () => exportAs(
-        `workout-sets-${todayKey()}.csv`, "text/csv", csvText))),
     message,
     el("p", { role: "status" }, view.notice || "")
   ];
@@ -786,7 +748,7 @@ function exerciseFields() {
   const nodes = [
     field("Name", name), field("Type (cannot be changed later)", type)
   ];
-  return { nodes, type, read };
+  return { nodes, read };
 }
 
 // All exercises, to add, rename or delete them without logging a set.
@@ -829,48 +791,25 @@ function addExerciseScreen() {
   const shown = todayExerciseIds();
   const existing = availableExercises().filter(([exId]) => !shown.includes(exId));
 
-  // Cancelling the set leaves the exercise in Today without one.
-  const pick = (exId, exercise) => {
+  // Asks for the first set. Cancelling that leaves the exercise in Today without
+  // one; a new exercise is not stored until it has a set.
+  const addToToday = (exId, exercise) => {
     pending.set(exId, exercise);
     show("addSet", { exId });
   };
 
-  const { nodes, type, read } = exerciseFields();
+  const { nodes, read } = exerciseFields();
   const message = el("p", { className: "message", role: "alert" });
-
-  // Both kinds are kept, so switching the type back does not lose typed values.
-  const firstSet = {
-    weight: setFields("weight", null), time: setFields("time", null)
-  };
-  const setArea = el("div", {}, ...firstSet[type.value].nodes);
-  type.onchange = () => {
-    setArea.replaceChildren(...firstSet[type.value].nodes);
-    message.textContent = "";
-  };
-
-  // Returns true if done. An exercise without a set is not stored yet.
-  const create = (exercise, values) => {
-    const exId = newExerciseId();
-    pending.set(exId, exercise);
-    if (!values || addSet(exId, values)) return true;
-    pending.delete(exId); // the form stays open, to try again
-    return false;
-  };
 
   const form = el("form", {
     onsubmit: event => {
       event.preventDefault();
       const exercise = read();
-      const fields = firstSet[type.value];
-      const values = fields.isEmpty() ? null : fields.read();
-      message.textContent = exercise.error || values?.error || "";
-      if (message.textContent) return;
-      if (create(exercise, values)) show("today");
+      message.textContent = exercise.error || "";
+      if (!exercise.error) addToToday(newExerciseId(), exercise);
     }
   },
     ...nodes,
-    el("h3", {}, "First set (optional)"),
-    setArea,
     message,
     el("button", { type: "submit", className: "primary" }, "Create"));
 
@@ -879,7 +818,7 @@ function addExerciseScreen() {
     ...Object.fromEntries(existing.map(([exId, { name }]) => [exId, name]))
   }, "");
   picker.onchange = () => {
-    if (picker.value) pick(picker.value, state.exercises[picker.value]);
+    if (picker.value) addToToday(picker.value, state.exercises[picker.value]);
   };
   const list = existing.length === 0
     ? [] : [field("Pick one of your exercises", picker)];
@@ -938,22 +877,18 @@ function editExerciseScreen() {
   const name = el("input", {
     type: "text", value: shown.name, autocomplete: "off"
   });
-  const status = select(STATUS_LABELS, shown.status);
   const note = el("textarea", { value: shown.note, rows: 3 });
   const message = el("p", { className: "message", role: "alert" });
 
   const form = el("form", {
     onsubmit: event => {
       event.preventDefault();
-      const values = {
-        name: name.value.trim(), status: status.value, note: note.value.trim()
-      };
+      const values = { name: name.value.trim(), note: note.value.trim() };
       message.textContent = values.name ? "" : "Enter a name.";
       if (values.name && updateExercise(exId, values)) show(from);
     }
   },
     field("Name", name),
-    field("Status", status),
     field("Note", note),
     message,
     el("button", { type: "submit", className: "primary" }, "Save"));
@@ -967,8 +902,8 @@ function editExerciseScreen() {
   };
 
   const openChart = () => show("chart", {
-    exId, from, metric: "max", range: "3m",
-    draft: { name: name.value, status: status.value, note: note.value }
+    exId, from, range: "3m",
+    draft: { name: name.value, note: note.value }
   });
 
   return [
@@ -987,49 +922,28 @@ const CHART_RANGES = {
 };
 
 function chartScreen() {
-  const { exId, from, metric, range, draft } = view;
+  const { exId, from, range, draft } = view;
   const exercise = getExercise(exId);
   const isTime = exercise.type === "time";
   const unit = isTime ? "s" : state.settings.unit;
-  const points = chartPoints(exId, metric, CHART_RANGES[range].months);
+  const points = chartPoints(exId, CHART_RANGES[range].months);
 
-  // One button of a group; the chosen one is marked.
-  const option = (label, change) => {
-    const node = button(label, () => {
-      Object.assign(view, change);
-      render();
-    });
-    const [[key, value]] = Object.entries(change);
-    node.setAttribute("aria-pressed", String(view[key] === value));
+  // The chosen range is marked.
+  const ranges = Object.entries(CHART_RANGES).map(([key, { label }]) => {
+    const node = button(label, () => { view.range = key; render(); });
+    node.setAttribute("aria-pressed", String(key === range));
     return node;
-  };
+  });
 
-  const titles = isTime
-    ? { max: "Longest time per day", total: "Total time per day" }
-    : { max: "Heaviest load per day", total: "Total per day, reps × load" };
-
-  const content = points.length === 0
-    ? [el("p", {}, "No sets in this range.")]
-    : [
-      ...lineChart(points, unit, `${titles[metric]} (${unit})`),
-      el("details", {},
-        el("summary", {}, "All values"),
-        el("table", {}, ...points.toReversed().map(({ date, value }) =>
-          el("tr", {},
-            el("td", {}, shortDate(date)),
-            el("td", {}, `${value} ${unit}`)))))
-    ];
+  const title = `${isTime ? "Longest time" : "Heaviest load"} per day (${unit})`;
 
   return [
     el("h1", {}, exercise.name),
-    el("div", { className: "pair" },
-      option("Max", { metric: "max" }),
-      option("Total", { metric: "total" })),
-    el("div", { className: "pair" },
-      ...Object.entries(CHART_RANGES).map(([key, { label }]) =>
-        option(label, { range: key }))),
-    el("h2", {}, `${titles[metric]} (${unit})`),
-    ...content,
+    el("div", { className: "pair" }, ...ranges),
+    el("h2", {}, title),
+    ...(points.length === 0
+      ? [el("p", {}, "No sets in this range.")]
+      : lineChart(points, unit, title)),
     button("Back", () => show("editExercise", { exId, from, draft }))
   ];
 }
@@ -1168,10 +1082,9 @@ function editSetScreen() {
 // the chosen unit. read() returns the checked values, or { error }.
 function setFields(type, initial) {
   const unit = state.settings.unit;
-  let inputs, nodes, read;
+  let nodes, read;
   if (type === "time") {
     const seconds = numberInput("numeric", initial ? initial.seconds : "");
-    inputs = [seconds];
     nodes = [field("Seconds", seconds)];
     read = () => {
       const value = parseCount(seconds.value);
@@ -1181,7 +1094,6 @@ function setFields(type, initial) {
   } else {
     const load = numberInput("decimal", initial ? displayLoad(initial) : "");
     const reps = numberInput("numeric", initial ? initial.reps : "");
-    inputs = [load, reps];
     nodes = [field(`Weight (${unit})`, load), field("Reps", reps)];
     read = () => {
       const loadValue = parseLoad(load.value);
@@ -1191,8 +1103,7 @@ function setFields(type, initial) {
       return { reps: repsValue, load: loadValue, unit };
     };
   }
-  const isEmpty = () => inputs.every(input => input.value.trim() === "");
-  return { nodes, read, isEmpty };
+  return { nodes, read };
 }
 
 // Form for one set. onSave receives the checked values and returns true if they
