@@ -135,6 +135,11 @@ button:disabled {
   color: #767676;
 }
 
+.actions button {
+  min-height: 52px;
+  margin-bottom: 8px;
+}
+
 .pair {
   display: flex;
   gap: 8px;

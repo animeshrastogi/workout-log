@@ -228,6 +228,126 @@ function parseLoad(text) {
   return Number.isFinite(value) ? value : null;
 }
 
+// ---- Export and import ----
+
+function backupText() {
+  return JSON.stringify(
+    { ...state, exportedAt: new Date().toISOString() }, null, 2);
+}
+
+// A name starting with = + - @ gets a leading ' so that a spreadsheet does not
+// run it as a formula.
+function csvName(name) {
+  return /^[=+\-@]/.test(name) ? "'" + name : name;
+}
+
+function csvField(value) {
+  const text = String(value);
+  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+}
+
+// One row per set, oldest day first, with loads and units as stored.
+function csvText() {
+  const rows = [
+    ["date", "exercise", "type", "set", "reps", "load", "unit", "seconds"]
+  ];
+  for (const date of Object.keys(state.sessions).sort()) {
+    const counts = {};
+    for (const set of state.sessions[date]) {
+      const { name, type } = state.exercises[set.exId];
+      counts[set.exId] = (counts[set.exId] || 0) + 1;
+      rows.push([date, csvName(name), type, counts[set.exId],
+        set.reps ?? "", set.load ?? "", set.unit ?? "", set.seconds ?? ""]);
+    }
+  }
+  return rows.map(row => row.map(csvField).join(",") + "\r\n").join("");
+}
+
+// Opens the share sheet, or downloads the file where sharing is not possible.
+async function exportFile(name, type, text) {
+  const file = new File([text], name, { type });
+  if (navigator.canShare?.({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file] });
+      return;
+    } catch (err) {
+      // Closed by the user, or a share sheet is already open.
+      if (err.name === "AbortError" || err.name === "InvalidStateError") return;
+      console.error("share failed:", err);
+    }
+  }
+  const url = URL.createObjectURL(file);
+  el("a", { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+function isDateKey(key) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return false;
+  const [year, month, day] = key.split("-").map(Number);
+  const date = new Date(2000, 0, 1);
+  date.setFullYear(year, month - 1, day);
+  return date.getMonth() === month - 1 && date.getDate() === day;
+}
+
+// Checks every part of a backup and returns it as a new state, holding only
+// the known fields. Throws an Error with a readable reason if anything is wrong.
+function parseBackup(text) {
+  const check = (valid, reason) => { if (!valid) throw new Error(reason); };
+  const isCount = value => Number.isSafeInteger(value) && value > 0;
+  const isUnit = value => value === "kg" || value === "lb";
+
+  let data = null;
+  try { data = JSON.parse(text); } catch { /* reported by the next check */ }
+  check(isObject(data), "It is not a backup file.");
+  check(data.version === DATA_VERSION, "Its version is unknown.");
+  check(isObject(data.settings) && isUnit(data.settings.unit),
+    "Its settings are not valid.");
+  check(isObject(data.exercises) && isObject(data.sessions),
+    "Exercises or sets are missing.");
+
+  const result = emptyState();
+  result.settings.unit = data.settings.unit;
+
+  for (const [exId, exercise] of Object.entries(data.exercises)) {
+    check(/^e[1-9]\d{0,14}$/.test(exId) && isObject(exercise),
+      `Exercise "${exId}" is not valid.`);
+    const { name, type, status, note, deleted } = exercise;
+    check(typeof name === "string" && name.trim() !== "" &&
+      (type === "weight" || type === "time") &&
+      typeof status === "string" && Object.hasOwn(STATUS_LABELS, status) &&
+      typeof note === "string" && typeof deleted === "boolean",
+      `Exercise "${exId}" is not valid.`);
+    result.exercises[exId] = { name, type, status, note, deleted };
+  }
+
+  for (const [date, sets] of Object.entries(data.sessions)) {
+    check(isDateKey(date), `"${date}" is not a valid date.`);
+    check(Array.isArray(sets) && sets.length > 0,
+      `The sets of ${date} are not valid.`);
+    result.sessions[date] = sets.map((set, index) => {
+      const reason = `Set ${index + 1} of ${date} is not valid.`;
+      check(isObject(set) && typeof set.exId === "string" &&
+        Object.hasOwn(result.exercises, set.exId), reason);
+      const { exId, reps, load, unit, seconds } = set;
+      if (result.exercises[exId].type === "time") {
+        check(isCount(seconds) && !("reps" in set) && !("load" in set) &&
+          !("unit" in set), reason);
+        return { exId, seconds };
+      }
+      check(isCount(reps) && Number.isFinite(load) && load >= 0 &&
+        isUnit(unit) && !("seconds" in set), reason);
+      return { exId, reps, load, unit };
+    });
+  }
+  return result;
+}
+
+function replaceAllData(data) {
+  const saved = commit(() => { state = data; });
+  if (saved) pending.clear();
+  return saved;
+}
+
 // ---- Rendering ----
 
 // Creates an element. Strings in children become text, never HTML.
@@ -383,7 +503,62 @@ function settingsScreen() {
   unit.onchange = () => {
     if (!setUnit(unit.value)) unit.value = state.settings.unit;
   };
-  return [el("h1", {}, "Settings"), field("Weight unit", unit)];
+
+  const message = el("p", { className: "message", role: "alert" });
+
+  // Without readable data an export would be an empty file that looks valid.
+  const exportAs = (name, type, makeText) => {
+    message.textContent = loadFailed
+      ? "Not exported: your saved data could not be read." : "";
+    if (!loadFailed) exportFile(name, type, makeText());
+  };
+
+  const importFrom = async file => {
+    message.textContent = "";
+    let data;
+    try {
+      data = parseBackup(await file.text());
+    } catch (err) {
+      message.textContent = `Not imported, nothing was changed. ${err.message}`;
+      return;
+    }
+    const describe = ({ exercises, sessions }) => {
+      const kept = Object.values(exercises).filter(ex => !ex.deleted).length;
+      return `Exercises: ${kept}, days with sets: ${Object.keys(sessions).length}`;
+    };
+    const question = "Replace all data on this device with this backup? " +
+      "This cannot be undone.\n\n" +
+      `On this device:\n${describe(state)}\n\nIn the backup:\n${describe(data)}`;
+    if (confirm(question) && replaceAllData(data)) {
+      show("settings", { notice: "Backup imported." });
+    }
+  };
+
+  const picker = el("input", {
+    type: "file", accept: ".json,application/json", hidden: true,
+    onchange: () => {
+      const file = picker.files[0];
+      if (file) importFrom(file);
+      picker.value = ""; // so the same file can be picked again
+    }
+  });
+
+  return [
+    el("h1", {}, "Settings"),
+    field("Weight unit", unit),
+    el("section", { className: "actions" },
+      el("h2", {}, "Backup"),
+      button("Export backup", () => exportAs(
+        `workout-backup-${todayKey()}.json`, "application/json", backupText)),
+      button("Import backup", () => picker.click()),
+      picker),
+    el("section", { className: "actions" },
+      el("h2", {}, "Spreadsheet"),
+      button("Export CSV", () => exportAs(
+        `workout-sets-${todayKey()}.csv`, "text/csv", csvText))),
+    message,
+    el("p", { role: "status" }, view.notice || "")
+  ];
 }
 
 function addExerciseScreen() {
