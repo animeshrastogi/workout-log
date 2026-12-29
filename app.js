@@ -10,7 +10,8 @@ const STATUS_LABELS = {
 let state = emptyState();
 
 // True when stored data exists but could not be read. While true, save()
-// refuses to write, so the unreadable data is never overwritten.
+// refuses to write, so the unreadable data is not overwritten. Only a backup
+// import that the user confirmed may replace it.
 let loadFailed = false;
 
 function emptyState() {
@@ -57,7 +58,8 @@ function load() {
     console.error("load failed:", err);
     loadFailed = true;
     showError("Your saved data could not be read. It has not been changed, " +
-              "and nothing new will be saved.");
+              "and nothing new will be saved. If you have a backup, you can " +
+              "import it in Settings.");
     return false;
   }
 }
@@ -342,9 +344,13 @@ function parseBackup(text) {
   return result;
 }
 
+// Also replaces stored data that could not be read, so ask the user first.
 function replaceAllData(data) {
+  const wasUnreadable = loadFailed;
+  loadFailed = false;
   const saved = commit(() => { state = data; });
   if (saved) pending.clear();
+  else loadFailed = wasUnreadable;
   return saved;
 }
 
@@ -526,9 +532,12 @@ function settingsScreen() {
       const kept = Object.values(exercises).filter(ex => !ex.deleted).length;
       return `Exercises: ${kept}, days with sets: ${Object.keys(sessions).length}`;
     };
+    const current = loadFailed
+      ? "Data that could not be read. It will be lost for good."
+      : describe(state);
     const question = "Replace all data on this device with this backup? " +
       "This cannot be undone.\n\n" +
-      `On this device:\n${describe(state)}\n\nIn the backup:\n${describe(data)}`;
+      `On this device:\n${current}\n\nIn the backup:\n${describe(data)}`;
     if (confirm(question) && replaceAllData(data)) {
       show("settings", { notice: "Backup imported." });
     }
