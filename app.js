@@ -651,14 +651,34 @@ function addExerciseScreen() {
     .filter(([exId, ex]) => !ex.deleted && !shown.includes(exId))
     .sort(([, a], [, b]) => a.name.localeCompare(b.name));
 
+  // Cancelling the set leaves the exercise in Today without one.
   const pick = (exId, exercise) => {
     pending.set(exId, exercise);
-    show("today");
+    show("addSet", { exId });
   };
 
   const name = el("input", { type: "text", autocomplete: "off" });
   const type = select({ weight: "Weight and reps", time: "Time" }, "weight");
   const message = el("p", { className: "message", role: "alert" });
+
+  // Both kinds are kept, so switching the type back does not lose typed values.
+  const firstSet = {
+    weight: setFields("weight", null), time: setFields("time", null)
+  };
+  const setArea = el("div", {}, ...firstSet[type.value].nodes);
+  type.onchange = () => {
+    setArea.replaceChildren(...firstSet[type.value].nodes);
+    message.textContent = "";
+  };
+
+  // Returns true if done. An exercise without a set is not stored yet.
+  const create = (exercise, values) => {
+    const exId = newExerciseId();
+    pending.set(exId, exercise);
+    if (!values || addSet(exId, values)) return true;
+    pending.delete(exId); // the form stays open, to try again
+    return false;
+  };
 
   const form = el("form", {
     onsubmit: event => {
@@ -667,14 +687,21 @@ function addExerciseScreen() {
         message.textContent = "Enter a name.";
         return;
       }
-      pick(newExerciseId(), {
+      const fields = firstSet[type.value];
+      const values = fields.isEmpty() ? null : fields.read();
+      message.textContent = values?.error || "";
+      if (values?.error) return;
+      const exercise = {
         name: name.value.trim(), type: type.value,
         status: "continue", note: "", deleted: false
-      });
+      };
+      if (create(exercise, values)) show("today");
     }
   },
     field("Name", name),
     field("Type (cannot be changed later)", type),
+    el("h3", {}, "First set (optional)"),
+    setArea,
     message,
     el("button", { type: "submit", className: "primary" }, "Create"));
 
@@ -921,17 +948,15 @@ function editSetScreen() {
   ];
 }
 
-// Form for one set, filled from initial (a set or null), with the weight in the
-// chosen unit. onSave receives the checked values and returns true if they were
-// stored; then onDone runs.
-function setForm(type, initial, onSave, onDone) {
+// Inputs for one set, filled from initial (a set or null), with the weight in
+// the chosen unit. read() returns the checked values, or { error }.
+function setFields(type, initial) {
   const unit = state.settings.unit;
-  const message = el("p", { className: "message", role: "alert" });
-
-  let fields, read;
+  let inputs, nodes, read;
   if (type === "time") {
     const seconds = numberInput("numeric", initial ? initial.seconds : "");
-    fields = [field("Seconds", seconds)];
+    inputs = [seconds];
+    nodes = [field("Seconds", seconds)];
     read = () => {
       const value = parseCount(seconds.value);
       if (value === null) return { error: "Seconds must be a whole number above 0." };
@@ -940,7 +965,8 @@ function setForm(type, initial, onSave, onDone) {
   } else {
     const load = numberInput("decimal", initial ? displayLoad(initial) : "");
     const reps = numberInput("numeric", initial ? initial.reps : "");
-    fields = [field(`Weight (${unit})`, load), field("Reps", reps)];
+    inputs = [load, reps];
+    nodes = [field(`Weight (${unit})`, load), field("Reps", reps)];
     read = () => {
       const loadValue = parseLoad(load.value);
       const repsValue = parseCount(reps.value);
@@ -949,6 +975,15 @@ function setForm(type, initial, onSave, onDone) {
       return { reps: repsValue, load: loadValue, unit };
     };
   }
+  const isEmpty = () => inputs.every(input => input.value.trim() === "");
+  return { nodes, read, isEmpty };
+}
+
+// Form for one set. onSave receives the checked values and returns true if they
+// were stored; then onDone runs.
+function setForm(type, initial, onSave, onDone) {
+  const { nodes, read } = setFields(type, initial);
+  const message = el("p", { className: "message", role: "alert" });
 
   return el("form", {
     onsubmit: event => {
@@ -959,7 +994,7 @@ function setForm(type, initial, onSave, onDone) {
       if (onSave(values)) onDone();
     }
   },
-    ...fields,
+    ...nodes,
     message,
     el("button", { type: "submit", className: "primary" }, "Save"));
 }

@@ -29,6 +29,11 @@ h2 {
   overflow-wrap: anywhere;
 }
 
+h3 {
+  margin: 0 0 8px;
+  font-size: 17px;
+}
+
 section {
   padding: 16px 0;
   border-top: 1px solid #ddd;
