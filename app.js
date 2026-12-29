@@ -96,9 +96,9 @@ function todayKey() {
 
 function formatDate(key) {
   const [year, month, day] = key.split("-").map(Number);
-  return new Date(year, month - 1, day).toLocaleDateString(undefined, {
-    weekday: "long", day: "numeric", month: "long"
-  });
+  const options = { weekday: "long", day: "numeric", month: "long" };
+  if (year !== new Date().getFullYear()) options.year = "numeric";
+  return new Date(year, month - 1, day).toLocaleDateString(undefined, options);
 }
 
 // ---- Exercises and sets ----
@@ -126,6 +126,26 @@ function todaySets() {
 
 function todayExerciseIds() {
   return [...new Set([...todaySets().map(set => set.exId), ...pending.keys()])];
+}
+
+// Days before today that have sets, oldest first.
+function pastDays() {
+  return Object.keys(state.sessions).filter(date => date < today).sort();
+}
+
+// Sets of a day that can be copied: those of exercises that still exist.
+function copyableSets(date) {
+  return state.sessions[date].filter(set => !getExercise(set.exId).deleted);
+}
+
+// Appends independent copies, so editing them never changes the original day.
+function copyIntoToday(date) {
+  const copies = structuredClone(copyableSets(date));
+  const saved = commit(() => {
+    state.sessions[today] = [...todaySets(), ...copies];
+  });
+  if (saved) copies.forEach(set => pending.delete(set.exId));
+  return saved;
 }
 
 // Most recent set of an exercise, on any day.
@@ -219,12 +239,32 @@ function show(name, params) {
 function render() {
   const screens = {
     today: todayScreen,
+    history: historyScreen,
     addExercise: addExerciseScreen,
     editExercise: editExerciseScreen,
     addSet: addSetScreen,
     editSet: editSetScreen
   };
   document.getElementById("screen").replaceChildren(...screens[view.name]());
+  renderTabs();
+}
+
+// Tabs are hidden while a form is open.
+function renderTabs() {
+  const tabs = [["today", "Today"], ["history", "History"]];
+  const nav = document.getElementById("tabs");
+  nav.hidden = !tabs.some(([name]) => name === view.name);
+  nav.replaceChildren(...tabs.map(([name, label]) => {
+    const tab = button(label, () => show(name));
+    if (name === view.name) tab.setAttribute("aria-current", "page");
+    return tab;
+  }));
+}
+
+// Shows the main screen that a day belongs to.
+function showDay(date) {
+  if (date === today) show("today");
+  else show("history", { date });
 }
 
 function describeSet(set) {
@@ -233,14 +273,20 @@ function describeSet(set) {
     : `${set.load} ${set.unit} × ${set.reps}`;
 }
 
+// The sets of one exercise on one day. Tap a set to edit it.
+function setList(date, exId) {
+  const rows = (state.sessions[date] || []).flatMap((set, index) =>
+    set.exId !== exId ? [] : [
+      el("li", {}, button(describeSet(set),
+        () => show("editSet", { date, index }), "row"))
+    ]);
+  return el("ol", {}, ...rows);
+}
+
 function todayScreen() {
   const sections = todayExerciseIds().map(exId => {
     const exercise = getExercise(exId);
-    const rows = todaySets().flatMap((set, index) => set.exId !== exId ? [] : [
-      el("li", {}, button(describeSet(set),
-        () => show("editSet", { date: today, index }), "row"))
-    ]);
-    const list = el("ol", {}, ...rows);
+    const list = setList(today, exId);
     if (exercise.deleted) {
       return el("section", {}, el("h2", {}, exercise.name), list);
     }
@@ -254,6 +300,46 @@ function todayScreen() {
     el("h1", {}, formatDate(today)),
     ...sections,
     button("Add exercise", () => show("addExercise"), "primary")
+  ];
+}
+
+function historyScreen() {
+  const days = pastDays();
+  if (days.length === 0) {
+    return [el("h1", {}, "History"), el("p", {}, "No past days with sets yet.")];
+  }
+
+  // Without a date, or if that day is gone, show the closest earlier day.
+  const wanted = view.date || today;
+  const position = Math.max(0, days.findLastIndex(date => date <= wanted));
+  const date = days[position];
+
+  const step = (label, target) => {
+    const node = button(label, () => show("history", { date: target }));
+    node.disabled = !target;
+    return node;
+  };
+
+  const exIds = [...new Set(state.sessions[date].map(set => set.exId))];
+  const sections = exIds.map(exId => el("section", {},
+    el("h2", {}, getExercise(exId).name),
+    setList(date, exId)));
+
+  const copy = () => {
+    const question = "Today already has sets. Add these to them?";
+    if (todaySets().length > 0 && !confirm(question)) return;
+    if (copyIntoToday(date)) show("today");
+  };
+
+  return [
+    el("h1", {}, formatDate(date)),
+    el("div", { className: "pair" },
+      step("Previous day", days[position - 1]),
+      step("Next day", days[position + 1])),
+    ...sections,
+    copyableSets(date).length > 0
+      ? button("Copy into today", copy, "primary")
+      : el("p", {}, "Nothing to copy: these exercises were deleted.")
   ];
 }
 
@@ -347,7 +433,7 @@ function addSetScreen() {
   return [
     el("h1", {}, getExercise(exId).name),
     setForm(getExercise(exId).type, previousSet(exId), unit,
-      values => addSet(exId, values)),
+      values => addSet(exId, values), () => show("today")),
     button("Cancel", () => show("today"))
   ];
 }
@@ -360,21 +446,21 @@ function editSetScreen() {
   const remove = () => {
     const question = `Delete this set (${describeSet(set)})? ` +
       "This cannot be undone.";
-    if (confirm(question) && deleteSet(date, index)) show("today");
+    if (confirm(question) && deleteSet(date, index)) showDay(date);
   };
 
   return [
     el("h1", {}, exercise.name),
     setForm(exercise.type, set, set.unit,
-      values => updateSet(date, index, values)),
-    button("Cancel", () => show("today")),
+      values => updateSet(date, index, values), () => showDay(date)),
+    button("Cancel", () => showDay(date)),
     button("Delete set", remove, "danger")
   ];
 }
 
 // Form for one set, filled from initial (a set or null). onSave receives the
-// checked values and returns true if they were stored.
-function setForm(type, initial, unit, onSave) {
+// checked values and returns true if they were stored; then onDone runs.
+function setForm(type, initial, unit, onSave, onDone) {
   const message = el("p", { className: "message", role: "alert" });
 
   let fields, read;
@@ -405,7 +491,7 @@ function setForm(type, initial, unit, onSave) {
       const values = read();
       message.textContent = values.error || "";
       if (values.error) return;
-      if (onSave(values)) show("today");
+      if (onSave(values)) onDone();
     }
   },
     ...fields,
@@ -420,7 +506,7 @@ function setForm(type, initial, unit, onSave) {
 document.addEventListener("visibilitychange", () => {
   if (document.hidden || today === todayKey()) return;
   today = todayKey();
-  if (view.name === "today") render();
+  if (view.name === "today" || view.name === "history") render();
 });
 
 load();
