@@ -197,10 +197,26 @@ function updateExercise(exId, values) {
   return true;
 }
 
-// A stored exercise is only marked as deleted, so its sets keep their name.
+// How many sets an exercise has in total, and on how many days.
+function countSets(exId) {
+  const counts = Object.values(state.sessions)
+    .map(sets => sets.filter(set => set.exId === exId).length)
+    .filter(count => count > 0);
+  return { sets: counts.reduce((sum, n) => sum + n, 0), days: counts.length };
+}
+
+// Removes an exercise and all its sets for good. Days left without sets are
+// removed. Older versions only set deleted: true and kept the sets, so stored
+// data and backups can still hold such exercises.
 function deleteExercise(exId) {
-  const done = !state.exercises[exId] ||
-    commit(() => { state.exercises[exId].deleted = true; });
+  const done = !state.exercises[exId] || commit(() => {
+    delete state.exercises[exId];
+    for (const [date, sets] of Object.entries(state.sessions)) {
+      const kept = sets.filter(set => set.exId !== exId);
+      if (kept.length > 0) state.sessions[date] = kept;
+      else delete state.sessions[date];
+    }
+  });
   if (done) pending.delete(exId);
   return done;
 }
@@ -483,6 +499,10 @@ function describeSet(set) {
     : `${displayLoad(set)} ${state.settings.unit} × ${set.reps}`;
 }
 
+function plural(count, word) {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
+}
+
 // The sets of one exercise on one day. Tap a set to edit it.
 function setList(date, exId) {
   const rows = (state.sessions[date] || []).flatMap((set, index) =>
@@ -701,8 +721,10 @@ function editExerciseScreen() {
     el("button", { type: "submit", className: "primary" }, "Save"));
 
   const remove = () => {
-    const question = `Delete "${exercise.name}"? This cannot be undone. ` +
-      "Sets already logged are kept.";
+    const { sets, days } = countSets(exId);
+    const lost = sets === 0 ? "It has no sets."
+      : `${plural(sets, "set")} on ${plural(days, "day")} will be deleted too.`;
+    const question = `Delete "${exercise.name}"? ${lost} This cannot be undone.`;
     if (confirm(question) && deleteExercise(exId)) show("today");
   };
 
