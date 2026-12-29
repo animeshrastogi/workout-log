@@ -139,17 +139,17 @@ function todaySets() {
   return state.sessions[today] || [];
 }
 
-// Unfinished exercises first: those without a set, then by their first set of the
-// day. After them the completed ones, then those deleted by older versions.
-// Each group has the newest on top.
+// Unfinished exercises first: those without a set, last added on top, then the
+// others in the order of their first set, as in History. After them the completed
+// ones, last completed on top, then those deleted by older versions.
 function todayExerciseIds() {
   const withSets = [...new Set(todaySets().map(set => set.exId))];
   const deleted = withSets.filter(exId => getExercise(exId).deleted);
   const completed = (state.completed[today] || [])
     .filter(exId => !deleted.includes(exId));
-  const unfinished = [...withSets, ...pending.keys()]
+  const unfinished = [...[...pending.keys()].toReversed(), ...withSets]
     .filter(exId => !deleted.includes(exId) && !completed.includes(exId));
-  return [unfinished, completed, deleted].flatMap(ids => ids.toReversed());
+  return [...unfinished, ...completed.toReversed(), ...deleted.toReversed()];
 }
 
 // Days before today that have sets, oldest first.
@@ -566,7 +566,7 @@ function renderTabs() {
 // Shows the main screen that a day belongs to.
 function showDay(date) {
   if (date === today) show("today");
-  else show("history", { date });
+  else show("history", { date, expanded: view.expanded });
 }
 
 function describeSet(set) {
@@ -584,7 +584,7 @@ function setList(date, exId) {
   const rows = (state.sessions[date] || []).flatMap((set, index) =>
     set.exId !== exId ? [] : [
       el("li", {}, button(describeSet(set),
-        () => show("editSet", { date, index }), "row"))
+        () => show("editSet", { date, index, expanded: view.expanded }), "row"))
     ]);
   return el("ol", {}, ...rows);
 }
@@ -636,18 +636,22 @@ function todayScreen() {
   ];
 }
 
-// Name, check mark and number of sets of an exercise completed today. Tapping it
-// shows or hides the rest.
 function completedHeading(exId) {
-  const count = todaySets().filter(set => set.exId === exId).length;
+  return collapsibleHeading(`✓ ${getExercise(exId).name}`, today, exId, opened);
+}
+
+// A title and the number of sets of an exercise on one day. Tapping it adds the
+// exercise to `expanded` or removes it, which shows or hides the rest.
+function collapsibleHeading(title, date, exId, expanded) {
+  const count = state.sessions[date].filter(set => set.exId === exId).length;
   const node = button("", () => {
-    if (!opened.delete(exId)) opened.add(exId);
+    if (!expanded.delete(exId)) expanded.add(exId);
     render();
-  }, "row completed");
+  }, "row collapsible");
   node.append(
-    el("span", {}, `✓ ${getExercise(exId).name}`),
+    el("span", {}, title),
     el("span", { className: "count" }, plural(count, "set")));
-  node.setAttribute("aria-expanded", String(opened.has(exId)));
+  node.setAttribute("aria-expanded", String(expanded.has(exId)));
   return el("h2", {}, node);
 }
 
@@ -662,16 +666,21 @@ function historyScreen() {
   const position = Math.max(0, days.findLastIndex(date => date <= wanted));
   const date = days[position];
 
-  const step = (label, target) => {
-    const node = button(label, () => show("history", { date: target }));
+  // Kept in the view, so another day starts collapsed but editing a set does not
+  // collapse this one.
+  view.expanded ||= new Set();
+
+  const step = (arrow, label, target) => {
+    const node = button(arrow, () => show("history", { date: target }), "arrow");
+    node.setAttribute("aria-label", label);
     node.disabled = !target;
     return node;
   };
 
   const exIds = [...new Set(state.sessions[date].map(set => set.exId))];
   const sections = exIds.map(exId => el("section", {},
-    el("h2", {}, getExercise(exId).name),
-    setList(date, exId)));
+    collapsibleHeading(getExercise(exId).name, date, exId, view.expanded),
+    ...(view.expanded.has(exId) ? [setList(date, exId)] : [])));
 
   const copy = () => {
     const question = "Today already has sets. Add these to them?";
@@ -680,10 +689,10 @@ function historyScreen() {
   };
 
   return [
-    el("h1", {}, formatDate(date)),
-    el("div", { className: "pair" },
-      step("Previous day", days[position - 1]),
-      step("Next day", days[position + 1])),
+    el("div", { className: "day" },
+      step("‹", "Previous day", days[position - 1]),
+      el("h1", {}, formatDate(date)),
+      step("›", "Next day", days[position + 1])),
     ...sections,
     copyableSets(date).length > 0
       ? button("Copy into today", copy, "primary")

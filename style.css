@@ -81,18 +81,18 @@ button.row {
   overflow-wrap: anywhere;
 }
 
-button.completed {
+button.collapsible {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
 }
 
-.completed span {
+.collapsible span {
   min-width: 0;
 }
 
-.completed .count {
+.collapsible .count {
   flex-shrink: 0;
   color: #555;
   font-size: 17px;
@@ -242,6 +242,31 @@ td:last-child {
   display: flex;
   gap: 8px;
   margin-bottom: 16px;
+}
+
+/* The height fits a date on two lines, so the arrows stay in place. */
+.day {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 60px;
+  margin-bottom: 16px;
+}
+
+.day h1 {
+  flex: 1;
+  margin: 0;
+  font-size: 20px;
+  text-align: center;
+}
+
+.day .arrow {
+  flex: none;
+  width: 52px;
+  min-height: 52px;
+  padding: 0;
+  font-size: 28px;
+  line-height: 1;
 }
 
 #tabs {
