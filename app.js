@@ -280,6 +280,19 @@ function deleteExercise(exId) {
   return done;
 }
 
+// Removes an exercise and its sets from today only. Other days and the exercise
+// itself are kept.
+function removeFromToday(exId) {
+  const kept = todaySets().filter(set => set.exId !== exId);
+  const done = kept.length === todaySets().length || commit(() => {
+    if (kept.length > 0) state.sessions[today] = kept;
+    else delete state.sessions[today];
+    unmarkComplete(today, exId);
+  });
+  if (done) pending.delete(exId);
+  return done;
+}
+
 // Changes only how loads are shown. Stored sets keep their load and unit.
 function setUnit(unit) {
   return commit(() => { state.settings.unit = unit; });
@@ -893,6 +906,14 @@ function editExerciseScreen() {
     message,
     el("button", { type: "submit", className: "primary" }, "Save"));
 
+  const removeToday = () => {
+    const count = todaySets().filter(set => set.exId === exId).length;
+    const question = `Remove "${exercise.name}" from today? ` +
+      `${plural(count, "set")} from today will be deleted. Other days are kept.`;
+    if (count > 0 && !confirm(question)) return;
+    if (removeFromToday(exId)) show("today");
+  };
+
   const remove = () => {
     const { sets, days } = countSets(exId);
     const lost = sets === 0 ? "It has no sets."
@@ -911,7 +932,10 @@ function editExerciseScreen() {
     button("Show chart", openChart, "chart-link"),
     form,
     button("Cancel", () => show(from)),
-    button("Delete exercise", remove, "danger")
+    // Deleting affects every day, so it is offered only in the list of exercises.
+    from === "today"
+      ? button("Remove from today", removeToday, "danger")
+      : button("Delete exercise", remove, "danger")
   ];
 }
 
